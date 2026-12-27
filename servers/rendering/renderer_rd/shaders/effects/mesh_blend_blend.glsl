@@ -67,10 +67,18 @@ uint unpack_mesh_blend_group(uint packed_value) {
 	return (packed_value >> 8u) & 0xFFu;
 }
 
-vec3 reconstruct_position(vec2 uv, float depth) {
+bool reconstruct_position(vec2 uv, float depth, out vec3 world_position) {
+	// Reverse-Z zero is the background, not a finite surface to blend with.
+	if (!(depth > 0.0 && depth <= 1.0)) {
+		return false;
+	}
 	vec4 ndc = vec4(uv * 2.0 - 1.0, depth, 1.0);
 	vec4 position = camera_data.inv_view_projection[params.view_index] * ndc;
-	return position.xyz / position.w;
+	if (!(abs(position.w) > 1e-8)) {
+		return false;
+	}
+	world_position = position.xyz / position.w;
+	return !any(isnan(world_position)) && !any(isinf(world_position));
 }
 
 void main() {
@@ -140,9 +148,13 @@ void main() {
 	vec4 gather_depth = textureGather(source_depth, seam_uv, 0);
 
 	float depth_current = texelFetch(source_depth, pixel, 0).r;
-	vec3 current_pos = reconstruct_position(pixel_uv, depth_current);
 	float edge_depth = texelFetch(source_depth, edge_coord, 0).r;
-	vec3 edge_pos = reconstruct_position((vec2(edge_coord) + 0.5) * resolution_rcp, edge_depth);
+	vec3 current_pos;
+	vec3 edge_pos;
+	if (!reconstruct_position(pixel_uv, depth_current, current_pos) || !reconstruct_position((vec2(edge_coord) + 0.5) * resolution_rcp, edge_depth, edge_pos)) {
+		frag_color = texelFetch(source_color, pixel, 0);
+		return;
+	}
 
 	vec3 other_color = vec3(0.0);
 	float sum = 0.0;
@@ -151,7 +163,10 @@ void main() {
 	for (int i = 0; i < 4; i++) {
 		uint sample_id = unpack_mesh_blend_group(gather_mask[i]);
 		if (sample_id != current_id && sample_id == edge_id) {
-			vec3 sample_pos = reconstruct_position(seam_uv, gather_depth[i]);
+			vec3 sample_pos;
+			if (!reconstruct_position(seam_uv, gather_depth[i], sample_pos)) {
+				continue;
+			}
 			float diff = length(sample_pos - current_pos);
 			dweight += clamp(1.0 - diff / distance_falloff, 0.0, 1.0);
 			other_color += vec3(gather_r[i], gather_g[i], gather_b[i]);
@@ -176,7 +191,10 @@ void main() {
 		for (int i = 0; i < 2 && pixel_world <= 0.0; i++) {
 			ivec2 neighbor_px = clamp(pixel + offsets[i], ivec2(0), resolution - ivec2(1));
 			float neighbor_depth = texelFetch(source_depth, neighbor_px, 0).r;
-			vec3 neighbor_pos = reconstruct_position((vec2(neighbor_px) + 0.5) * resolution_rcp, neighbor_depth);
+			vec3 neighbor_pos;
+			if (!reconstruct_position((vec2(neighbor_px) + 0.5) * resolution_rcp, neighbor_depth, neighbor_pos)) {
+				continue;
+			}
 			pixel_world = length(neighbor_pos - current_pos);
 		}
 		if (pixel_world <= 0.0) {

@@ -1,0 +1,18 @@
+# Mesh Blend with MSAA
+
+Run the Forward+ regression on a real GPU:
+
+```sh
+bin/godot.linuxbsd.editor.x86_64 --display-driver x11 --rendering-method forward_plus --rendering-driver vulkan --audio-driver Dummy --path tests/rendering/mesh_blend_msaa --script res://check.gd -- --out=/tmp/mesh-blend-msaa
+```
+
+The scene contains intersecting road/terrain surfaces, an elevated surface and a
+silhouette against the background. It deliberately has no GI, SSR, SSAO, material
+depth sampling or other consumer that might resolve the main MSAA depth buffer.
+It captures a deterministic moving camera with Mesh Blend off and on, for disabled,
+2x, 4x and 8x MSAA, and verifies that the blend remains visibly active in every mode.
+The unshaded colors also make invalid black pixels distinguishable from shadows.
+
+Before the fix the MSAA cases fail: the mask and blend read unresolved or differently
+sampled scene depth instead of the depth attachment that produced the blend metadata.
+This regression does not replace visual verification of authored game materials.

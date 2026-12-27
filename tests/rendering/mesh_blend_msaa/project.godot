@@ -1,0 +1,18 @@
+config_version=5
+
+[application]
+config/name="Mesh Blend MSAA regression"
+
+[display]
+window/size/viewport_width=384
+window/size/viewport_height=256
+window/size/window_width_override=384
+window/size/window_height_override=256
+window/vsync/vsync_mode=0
+
+[rendering]
+renderer/rendering_method="forward_plus"
+driver/threads/thread_model=1
+mesh_blend/enabled=true
+mesh_blend/edge_radius_pixels=5.0
+mesh_blend/world_radius=1.5

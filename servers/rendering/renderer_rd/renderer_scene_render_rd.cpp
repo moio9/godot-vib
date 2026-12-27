@@ -712,21 +712,24 @@ void RendererSceneRenderRD::_process_mesh_blend(const RenderDataRD *p_render_dat
 	for (uint32_t v = 0; v < view_count; v++) {
 		RID vb_vis_slice = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_VB_VIS, v, 0);
 		RID vb_aux_slice = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_VB_AUX, v, 0);
-		RID vb_depth_slice = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_VB_DEPTH, v, 0);
+		// MSAA draws blend metadata in a separate, single-sample visibility pass.
+		// Its depth must come from that same pass: resolved scene depth may select
+		// a different coverage sample, or may not be resolved by any other effect.
+		RID blend_depth = rb->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED ? rb->get_depth_texture(v) : rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_VB_FBO_DEPTH, v, 0);
 		RID edge_ping = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_MESH_BLEND_EDGE0, v, 0);
 		RID edge_pong = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_MESH_BLEND_EDGE1, v, 0);
 		RID color_source = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_MESH_BLEND_SOURCE, v, 0);
 
-		if (vb_vis_slice.is_null() || vb_aux_slice.is_null() || vb_depth_slice.is_null() ||
+		if (vb_vis_slice.is_null() || vb_aux_slice.is_null() || blend_depth.is_null() ||
 				edge_ping.is_null() || edge_pong.is_null() || color_source.is_null()) {
 			if (v == 0) {
 				WARN_PRINT_ONCE(vformat("Mesh blend: null textures for view %d: vis=%d aux=%d depth=%d edge=%d color=%d",
-						v, vb_vis_slice.is_valid(), vb_aux_slice.is_valid(), vb_depth_slice.is_valid(),
+						v, vb_vis_slice.is_valid(), vb_aux_slice.is_valid(), blend_depth.is_valid(),
 						edge_ping.is_valid(), color_source.is_valid()));
 			}
 			continue;
 		}
-		mesh_blend->generate_mask(vb_aux_slice, vb_depth_slice, edge_ping, size, depth_tolerance, neighbor_blend);
+		mesh_blend->generate_mask(vb_aux_slice, blend_depth, edge_ping, size, depth_tolerance, neighbor_blend);
 
 		int spread = 1;
 		while (spread < int(edge_radius_pixels)) {
@@ -748,7 +751,6 @@ void RendererSceneRenderRD::_process_mesh_blend(const RenderDataRD *p_render_dat
 
 		RID framebuffer = FramebufferCacheRD::get_singleton()->get_cache(rb->get_internal_texture(v));
 		int view_slot = MIN<int>(v, int(RendererRD::MeshBlend::CameraData::MAX_CAMERAS) - 1);
-		RID blend_depth = rb->get_depth_texture(v);
 		if (blend_depth.is_null() || framebuffer.is_null()) {
 			continue;
 		}
