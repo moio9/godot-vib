@@ -892,6 +892,7 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 				}
 				if (rd->has_custom_data(RB_SCOPE_GI)) {
 					Ref<RendererRD::GI::RenderBuffersGI> rbgi = rd->get_custom_data(RB_SCOPE_GI);
+					ss_flags |= (rbgi.is_valid() && rbgi->directional_active) ? SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_ADVANCED : 0;
 					ss_flags |= (rbgi.is_valid() && rbgi->hddagi_specular_reflection_valid) ? SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_UNIFIED_SPECULAR : 0;
 				}
 			}
@@ -1006,7 +1007,11 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		instance_data.set_compressed_aabb(surface_aabb);
 		instance_data.material_feedback_index = material_feedback_index;
+		// Preserve zero for surfaces without per-instance history.
 		instance_data.surface_history_id = inst->surface_history_id;
+		if (inst->surface_history_id != 0 && inst->data->use_dynamic_gi) {
+			instance_data.surface_history_id |= 0x80000000u;
+		}
 		instance_data.set_uv_scale(uv_scale);
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
@@ -2010,7 +2015,25 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			}
 		}
 
-		gi.process_hddagi_screen_probes(rb, p_normal_roughness_slices, depth_pyramid_is_built ? depth_pyramid_views : nullptr, previous_screen_color_views, previous_screen_depth_views, previous_screen_color_valid, depth_pyramid_size, depth_pyramid_mip_count, depth_pyramid_is_built && screen_probe_detail_trace_requested, p_render_data->environment, p_render_data->scene_data->view_count, gi_size, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->taa_jitter, p_render_data->scene_data->cam_transform, exposure_normalization, ibl_exposure_normalization, environment_get_hddagi_screen_probe_size(p_render_data->environment), environment_get_hddagi_screen_probe_normal_bias(p_render_data->environment), environment_get_hddagi_screen_probe_mode(p_render_data->environment), is_hddagi_screen_probe_montage_debug_draw(get_debug_draw_mode()), is_hddagi_screen_probe_reflection_debug_draw(get_debug_draw_mode()));
+		Ref<RendererRD::GI::RenderBuffersGI> gi_buffers = rb->get_custom_data(RB_SCOPE_GI);
+		const bool directional = gi_buffers.is_valid() && !gi.is_using_half_resolution() &&
+				!is_hddagi_screen_probe_debug_draw(get_debug_draw_mode()) &&
+				rb->has_texture(RB_SCOPE_HDDAGI_SURFACE_HISTORY, RB_TEX_HDDAGI_SURFACE_MOTION) &&
+				GLOBAL_GET_CACHED(bool, "rendering/global_illumination/hddagi/advanced_screen_probes");
+		// The two paths use different layouts for probe atlases and the scene UBO.
+		if (gi_buffers.is_valid() && gi_buffers->directional_active != directional) {
+			gi.disable_hddagi_screen_probes(rb);
+			gi_buffers->directional_active = directional;
+		}
+		if (directional) {
+			RID receivers[RendererSceneRender::MAX_RENDER_VIEWS];
+			for (uint32_t view = 0; view < rb->get_view_count(); view++) {
+				receivers[view] = rb->get_texture_slice(RB_SCOPE_HDDAGI_SURFACE_HISTORY, RB_TEX_HDDAGI_SURFACE_MOTION, view, 0);
+			}
+			gi.process_directional_probes(p_render_data, p_normal_roughness_slices, receivers, depth_pyramid_is_built ? depth_pyramid_views : nullptr, previous_screen_color_views, previous_screen_depth_views, previous_screen_color_valid, depth_pyramid_size, depth_pyramid_mip_count, depth_pyramid_is_built && screen_probe_detail_trace_requested, exposure_normalization, ibl_exposure_normalization, environment_get_hddagi_screen_probe_normal_bias(p_render_data->environment));
+		} else {
+			gi.process_hddagi_screen_probes(rb, p_normal_roughness_slices, depth_pyramid_is_built ? depth_pyramid_views : nullptr, previous_screen_color_views, previous_screen_depth_views, previous_screen_color_valid, depth_pyramid_size, depth_pyramid_mip_count, depth_pyramid_is_built && screen_probe_detail_trace_requested, p_render_data->environment, p_render_data->scene_data->view_count, gi_size, p_render_data->scene_data->view_projection, p_render_data->scene_data->view_eye_offset, p_render_data->scene_data->taa_jitter, p_render_data->scene_data->cam_transform, exposure_normalization, ibl_exposure_normalization, environment_get_hddagi_screen_probe_size(p_render_data->environment), environment_get_hddagi_screen_probe_normal_bias(p_render_data->environment), environment_get_hddagi_screen_probe_mode(p_render_data->environment), is_hddagi_screen_probe_montage_debug_draw(get_debug_draw_mode()), is_hddagi_screen_probe_reflection_debug_draw(get_debug_draw_mode()));
+		}
 	} else if (!p_render_data->reflection_probe.is_valid()) {
 		gi.disable_hddagi_screen_probes(rb);
 	}
@@ -2240,7 +2263,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_UNSHADED &&
 			(environment_get_hddagi_screen_probes_enabled(p_render_data->environment) || is_hddagi_screen_probe_debug_draw(get_debug_draw_mode()));
 	const bool hddagi_directional_screen_probes_active = hddagi_screen_probes_active &&
-			environment_get_hddagi_screen_probe_mode(p_render_data->environment) == RSE::ENV_HDDAGI_SCREEN_PROBE_MODE_DIRECTIONAL_GATHER;
+			(GLOBAL_GET_CACHED(bool, "rendering/global_illumination/hddagi/advanced_screen_probes") ||
+					environment_get_hddagi_screen_probe_mode(p_render_data->environment) == RSE::ENV_HDDAGI_SCREEN_PROBE_MODE_DIRECTIONAL_GATHER);
 	const bool hddagi_svgf_screen_probes_active = hddagi_screen_probes_active &&
 			GLOBAL_GET_CACHED(int, "rendering/global_illumination/hddagi/screen_probe_denoiser") == 1 && HDDAGIScreenProbeSVGF::is_supported();
 	const bool hddagi_specular_reflections_active = hddagi_screen_probes_active &&
@@ -3941,7 +3965,7 @@ void RenderForwardClustered::_render_uv2(const PagedArray<RenderGeometryInstance
 	RD::get_singleton()->draw_command_end_label();
 }
 
-void RenderForwardClustered::_render_hddagi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization) {
+void RenderForwardClustered::_render_hddagi(Ref<RenderSceneBuffersRD> p_render_buffers, const Vector3i &p_from, const Vector3i &p_size, const AABB &p_bounds, const PagedArray<RenderGeometryInstance *> &p_instances, const RID &p_albedo_texture, const RID &p_emission_texture, const RID &p_emission_aniso_texture, const RID &p_geom_facing_texture, float p_exposure_normalization, const Transform3D *p_capture_frame) {
 	RENDER_TIMESTAMP("Render HDDAGI");
 
 	RD::get_singleton()->draw_command_begin_label("Render HDDAGI Voxel");
@@ -4003,6 +4027,11 @@ void RenderForwardClustered::_render_hddagi(Ref<RenderSceneBuffersRD> p_render_b
 		to_bounds.origin = p_bounds.position;
 		to_bounds.basis.scale(p_bounds.size);
 
+		scene_state.ubo.sdf_capture_axis = p_capture_frame ? i + 1 : 0;
+		if (p_capture_frame) {
+			scene_data.cam_transform = *p_capture_frame * scene_data.cam_transform;
+			to_bounds = *p_capture_frame * to_bounds;
+		}
 		RendererRD::MaterialStorage::store_transform(to_bounds.affine_inverse() * scene_data.cam_transform, scene_state.ubo.sdf_to_bounds);
 
 		scene_data.emissive_exposure_normalization = p_exposure_normalization;
@@ -4981,7 +5010,7 @@ void RenderForwardClustered::sub_surface_scattering_set_scale(float p_scale, flo
 
 RenderForwardClustered *RenderForwardClustered::singleton = nullptr;
 
-void RenderForwardClustered::hddagi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Transform3D &p_camera_transform) {
+void RenderForwardClustered::hddagi_update(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_environment, const Transform3D &p_camera_transform, const HDDAGIRigidInstances &p_rigid_instances, uint32_t p_visible_layers) {
 	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
 	ERR_FAIL_COND(rb.is_null());
 	Ref<RendererRD::GI::HDDAGI> hddagi;
@@ -5037,6 +5066,7 @@ void RenderForwardClustered::hddagi_update(const Ref<RenderSceneBuffers> &p_rend
 		hddagi->update(p_environment, world_anchor, planar_world_forward, cascade_forward_offset);
 	}
 
+	hddagi->update_rigid_instances(p_rigid_instances, p_visible_layers);
 	hddagi->update_cascades();
 }
 
@@ -5049,55 +5079,37 @@ int RenderForwardClustered::hddagi_get_pending_region_count(const Ref<RenderScen
 	}
 	Ref<RendererRD::GI::HDDAGI> hddagi = rb->get_custom_data(RB_SCOPE_HDDAGI);
 
-	int dirty_count = 0;
-	for (const RendererRD::GI::HDDAGI::Cascade &c : hddagi->cascades) {
-		if (c.dirty_regions == RendererRD::GI::HDDAGI::Cascade::DIRTY_ALL) {
-			dirty_count++;
-		} else {
-			for (int j = 0; j < 3; j++) {
-				if (c.dirty_regions[j] != 0) {
-					dirty_count++;
-				}
-			}
-		}
-	}
-
-	return dirty_count;
+	return hddagi->get_pending_region_count();
 }
 
-AABB RenderForwardClustered::hddagi_get_pending_region_bounds(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const {
-	AABB bounds;
-	Vector3i from;
-	Vector3i size;
-
-	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
-	ERR_FAIL_COND_V(rb.is_null(), AABB());
-	Ref<RendererRD::GI::HDDAGI> hddagi = rb->get_custom_data(RB_SCOPE_HDDAGI);
-	ERR_FAIL_COND_V(hddagi.is_null(), AABB());
-
-	Vector3i scroll;
-	Vector3i region_world;
-	int c = hddagi->get_pending_region_data(p_region, from, size, bounds, scroll, region_world);
-	ERR_FAIL_COND_V(c == -1, AABB());
-	return bounds;
-}
-
-uint32_t RenderForwardClustered::hddagi_get_pending_region_cascade(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region) const {
-	AABB bounds;
-	Vector3i from;
-	Vector3i size;
-
+uint32_t RenderForwardClustered::hddagi_get_pending_region(const Ref<RenderSceneBuffers> &p_render_buffers, int p_region, AABB &r_bounds, AABB &r_light_bounds) const {
 	Ref<RenderSceneBuffersRD> rb = p_render_buffers;
 	ERR_FAIL_COND_V(rb.is_null(), -1);
 	Ref<RendererRD::GI::HDDAGI> hddagi = rb->get_custom_data(RB_SCOPE_HDDAGI);
 	ERR_FAIL_COND_V(hddagi.is_null(), -1);
 
-	Vector3i scroll;
-	Vector3i region_world;
-	return hddagi->get_pending_region_data(p_region, from, size, bounds, scroll, region_world);
+	Vector3i from, size, scroll, region_world;
+	int level = hddagi->get_pending_region_data(p_region, from, size, r_bounds, scroll, region_world);
+	ERR_FAIL_COND_V(level < 0, -1);
+	r_light_bounds = r_bounds;
+	if (scroll == Vector3i()) {
+		const auto &cascade = hddagi->cascades[level];
+		const Vector3 cell = Vector3(1, 1.0 / hddagi->y_mult, 1) * cascade.cell_size;
+		r_light_bounds = AABB(Vector3(cascade.position - hddagi->cascade_size / 2) * cell, Vector3(hddagi->cascade_size) * cell);
+		Vector3i halo(2, 2, 2);
+		Vector3i lo = (from - halo).max(Vector3i());
+		Vector3i hi = (from + size + halo).min(hddagi->cascade_size);
+		Vector3i patch_from, patch_end;
+		RendererRD::HDDAGIRigidCache::get_patch_extent(lo, hi - lo, hddagi->cascade_size, patch_from, patch_end);
+		r_bounds.position += Vector3(patch_from - from) * cell;
+		r_bounds.size = Vector3(patch_end - patch_from) * cell;
+		r_bounds.grow_by(CMP_EPSILON * cell[cell.max_axis_index()]);
+	}
+	return level;
 }
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::_mark_dirty() {
+	surface_revision++;
 	if (dirty_list_element.in_list()) {
 		return;
 	}
@@ -5912,7 +5924,7 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
 	// IDs are never derived from the compacted render-list index or recycled allocator address.
 	// MultiMesh/particles have no per-element identity here, so keep their conservative fallback.
 	if (type == RSE::INSTANCE_MESH) {
-		next_surface_history_id++;
+		next_surface_history_id = (next_surface_history_id + 1u) & 0x7fffffffu;
 		if (next_surface_history_id == 0) {
 			next_surface_history_id++;
 		}

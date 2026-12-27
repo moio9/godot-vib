@@ -26,6 +26,7 @@ struct ProcessVoxel {
 	uint albedo_normal; // 0 - 16, 17 - 31 normal in octahedral format
 	uint emission; // RGBE emission
 	uint occlusion; // cached 4 bits occlusion for each 8 neighboring probes
+	uint source_emission; // Preserve unlit emission when a rigid occluder changes static shadows.
 };
 
 #define PROCESS_STATIC_PENDING_BIT 0x80000000
@@ -110,6 +111,8 @@ layout(push_constant, std430) uniform Params {
 
 	ivec3 probe_axis_size;
 	bool dirty_dynamic_update;
+	bool refresh_static;
+	uint pad[3];
 }
 params;
 
@@ -405,7 +408,7 @@ void main() {
 
 #ifdef MODE_PROCESS_STATIC
 	// Discard if not marked for static update
-	if (!bool(process_voxels.data[voxel_index].position & PROCESS_STATIC_PENDING_BIT)) {
+	if (!params.refresh_static && !bool(process_voxels.data[voxel_index].position & PROCESS_STATIC_PENDING_BIT)) {
 		return;
 	}
 #else
@@ -439,7 +442,11 @@ void main() {
 	vec3 albedo = vec3((uvec3(process_voxels.data[voxel_index].albedo_normal) >> uvec3(0, 5, 11)) & uvec3(0x1F, 0x3F, 0x1F)) / vec3(0x1F, 0x3F, 0x1F);
 	vec2 normal_oct = vec2((uvec2(process_voxels.data[voxel_index].albedo_normal) >> uvec2(16, 24)) & uvec2(0xFF, 0xFF)) / vec2(0xFF, 0xFF);
 	vec3 normal = octahedron_decode(normal_oct);
+#ifdef MODE_PROCESS_STATIC
+	vec3 emission = rgbe_decode(process_voxels.data[voxel_index].source_emission);
+#else
 	vec3 emission = rgbe_decode(process_voxels.data[voxel_index].emission);
+#endif
 	uint occlusionu = process_voxels.data[voxel_index].occlusion;
 
 	vec3 light_accum = vec3(0.0);

@@ -24,10 +24,20 @@ identity/depth-validated endpoint color in both diffuse screen-probe modes.
 Opaque screen hits without valid endpoint color block the ray instead of
 transmitting sky through an unvoxelized dynamic object.
 
-Moving vehicle meshes must use `GeometryInstance3D.GI_MODE_DYNAMIC` (or Disabled
-if desired), rather than being cached as static HDDAGI level geometry. Screen
-tracing still depends on visible geometry and does not add an off-screen dynamic
-voxel representation.
+Use `GeometryInstance3D.GI_MODE_DYNAMIC` for vehicles that should only
+contribute through screen tracing. Use `GI_MODE_RIGID` for opaque, rigid
+MeshInstance3D parts that also need to occlude HDDAGI light outside the view.
+Avoid Static for moving vehicles. The rigid surface cache tracks transforms,
+visibility and material changes. It assumes no skinning or blend shape animation.
+
+`rigid_check.gd` runs in Forward+ with screen probes and direct lights off.
+The near plane clips a black box above a white floor. The test samples the
+floor on both sides before and after the box moves, including the first
+frame, continuous motion and removal. Run from this directory with
+`godot --rendering-method forward_plus --script res://rigid_check.gd`.
+The rigid mesh cache is adapted from [Godot PR #122999, commit 4a8f64a](https://github.com/godotengine/godot/commit/4a8f64a6dd659a5c1093e551c4354c027363bcc4)
+for this branch's dense cascades and localized probe history response.
+
 A headless run cannot create the local Vulkan RenderingDevice.
 
 `static_noise_check.gd` measures temporal RGB variance in the actual diffuse GI
@@ -69,3 +79,30 @@ checks live surface IDs and indirect-light buffers, exercises custom paint-like
 varyings, MSAA and resize, and saves stationary/moving captures. It can optionally
 load authored car geometry with `--car=res://path/to/body.tscn` in an isolated asset
 project. The consuming game's native extensions and gameplay are not required.
+
+## Advanced directional probes
+
+The opt-in `rendering/global_illumination/hddagi/advanced_screen_probes`
+path adapts [dynamic_gi_6 at 3790227883](https://github.com/maidopi-usagi/godot/tree/3790227883b1bc44947dd79bffbd0e2fd573dddc)
+to the local dense cascades. Use full-resolution GI buffers. Select performance
+(0), balanced (1) or quality (2) with the HDDAGI `quality` project setting.
+Enable `screen_probe_specular_reflections` for full-range GGX. Optional importance
+sampling and short-range AO have independent switches. Disable advanced probes
+to use the original stochastic sampling, cache and diagnostic views.
+
+The directional path reads the existing two-channel surface attachment.
+Bit 31 of a nonzero mesh identity flags a dynamic receiver even while stopped.
+The dense voxel mask preserves all 26 directions and its valid-cell flag at
+bit 26. Emission guidance uses bit 28. Disocclusion is a separate R8 image.
+World reflections use the full probe history while diffuse updates remain
+responsive to moving rigid occluders.
+
+Run `compile_directional.gd` to compile the normal and wide shader variants
+and the SVGF filters. Run `directional_check.gd` with Forward+ to read the
+actual render buffer dimensions at odd viewport sizes, exercise MSAA, change
+quality and sampling modes, and switch between pipelines in one viewport.
+Use `rigid_check.gd` to test offscreen occlusion independently of screen traces.
+Run `rigid_directional_check.gd` to repeat the occlusion test with advanced
+probes and diffuse SVGF. The current fine cascade supplies near-ground contact
+visibility after temporal filtering. Set `rigid_contact_occlusion` to 0 to
+measure the uncorrected filtered diffuse output.

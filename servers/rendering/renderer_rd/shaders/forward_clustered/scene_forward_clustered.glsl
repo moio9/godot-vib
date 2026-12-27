@@ -2391,7 +2391,9 @@ vec2 mesh_blend_main_aux_value = vec2(
 			// Apply fade when approaching 0.7 roughness to smoothen the harsh cutoff in the main SSR trace pass.
 			ssr *= smoothstep(0.0, 1.0, 1.0 - clamp((roughness - 0.6) / (0.7 - 0.6), 0.0, 1.0));
 			if (hddagi_unified_specular) {
-				const float unified_specular_authority = 1.0 - smoothstep(0.30, 0.40, roughness);
+				// Directional GGX supplies coverage across the full roughness range.
+				bool advanced = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_ADVANCED);
+				float unified_specular_authority = advanced ? 1.0 : 1.0 - smoothstep(0.30, 0.40, roughness);
 				ssr *= 1.0 - hddagi_reflection_coverage * unified_specular_authority;
 			}
 
@@ -3111,8 +3113,19 @@ vec2 mesh_blend_main_aux_value = vec2(
 		const int facing_direction_count = 26;
 		const vec3 facing_directions[26] = vec3[](vec3(-1.0, 0.0, 0.0), vec3(1.0, 0.0, 0.0), vec3(0.0, -1.0, 0.0), vec3(0.0, 1.0, 0.0), vec3(0.0, 0.0, -1.0), vec3(0.0, 0.0, 1.0), vec3(-0.5773502691896258, -0.5773502691896258, -0.5773502691896258), vec3(-0.7071067811865475, -0.7071067811865475, 0.0), vec3(-0.5773502691896258, -0.5773502691896258, 0.5773502691896258), vec3(-0.7071067811865475, 0.0, -0.7071067811865475), vec3(-0.7071067811865475, 0.0, 0.7071067811865475), vec3(-0.5773502691896258, 0.5773502691896258, -0.5773502691896258), vec3(-0.7071067811865475, 0.7071067811865475, 0.0), vec3(-0.5773502691896258, 0.5773502691896258, 0.5773502691896258), vec3(0.0, -0.7071067811865475, -0.7071067811865475), vec3(0.0, -0.7071067811865475, 0.7071067811865475), vec3(0.0, 0.7071067811865475, -0.7071067811865475), vec3(0.0, 0.7071067811865475, 0.7071067811865475), vec3(0.5773502691896258, -0.5773502691896258, -0.5773502691896258), vec3(0.7071067811865475, -0.7071067811865475, 0.0), vec3(0.5773502691896258, -0.5773502691896258, 0.5773502691896258), vec3(0.7071067811865475, 0.0, -0.7071067811865475), vec3(0.7071067811865475, 0.0, 0.7071067811865475), vec3(0.5773502691896258, 0.5773502691896258, -0.5773502691896258), vec3(0.7071067811865475, 0.7071067811865475, 0.0), vec3(0.5773502691896258, 0.5773502691896258, 0.5773502691896258));
 
-		vec3 cam_normal = mat3(inv_view_matrix) * normalize(normal_interp);
-		vec3 cam_geom_normal = mat3(inv_view_matrix) * normalize(geometric_normal);
+		vec3 cam_normal = normalize(normal_interp);
+		vec3 cam_geom_normal = normalize(geometric_normal);
+		uint axis = implementation_data.sdf_capture_axis;
+		if (axis == 0u) {
+			cam_normal = mat3(inv_view_matrix) * cam_normal;
+			cam_geom_normal = mat3(inv_view_matrix) * cam_geom_normal;
+		} else if (axis == 1u) {
+			cam_normal = cam_normal.zxy;
+			cam_geom_normal = cam_geom_normal.zxy;
+		} else if (axis == 2u) {
+			cam_normal = cam_normal.yzx;
+			cam_geom_normal = cam_geom_normal.yzx;
+		}
 		if (gl_FrontFacing) {
 			cam_geom_normal = -cam_geom_normal;
 		}

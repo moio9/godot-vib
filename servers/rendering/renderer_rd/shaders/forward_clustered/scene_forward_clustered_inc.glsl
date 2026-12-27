@@ -203,6 +203,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS (1 << 4)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSGI (1 << 5)
+#define SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_ADVANCED (1 << 6)
 #define SCREEN_SPACE_EFFECTS_FLAGS_HDDAGI_UNIFIED_SPECULAR (1 << 7)
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
@@ -351,7 +352,7 @@ struct ImplementationData {
 	mat4 sdf_to_bounds;
 
 	ivec3 sdf_offset;
-	uint pad2;
+	uint sdf_capture_axis;
 
 	ivec3 sdf_size;
 	bool gi_upscale_for_msaa;

@@ -34,6 +34,7 @@
 #include "core/templates/rid_owner.h"
 #include "servers/rendering/environment/renderer_gi.h"
 #include "servers/rendering/renderer_compositor.h"
+#include "servers/rendering/renderer_rd/environment/hddagi_rigid_cache.h"
 #include "servers/rendering/renderer_rd/environment/hddagi_screen_probe_irradiance_cache.h"
 #include "servers/rendering/renderer_rd/environment/hddagi_screen_probe_svgf.h"
 #include "servers/rendering/renderer_rd/environment/sky.h"
@@ -52,6 +53,21 @@
 #include "servers/rendering/renderer_scene_render.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/storage/utilities.h"
+
+#include "servers/rendering/renderer_rd/environment/hddagi_directional_svgf.h"
+#include "servers/rendering/renderer_rd/shaders/environment/hddagi_directional.glsl.gen.h"
+
+#define RB_TEX_HDDAGI_SPECULAR_EMITTERS SNAME("emitters")
+#define RB_TEX_HDDAGI_SPECULAR_RETRACE SNAME("retrace")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_ADAPTIVE_MARK SNAME("adaptive_mark")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_ADAPTIVE_TILES SNAME("adaptive_tiles")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_ADAPTIVE_COUNTER SNAME("adaptive_counter")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_REPROJECTION SNAME("reprojection")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_WEIGHTS SNAME("reprojection_weights")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_DIRECTIONAL_LIGHTING_RESPONSE SNAME("directional_lighting_response")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_DIRECTIONAL_LIGHTING_STATISTICS SNAME("directional_lighting_statistics")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_RECEIVER_LUMINANCE SNAME("receiver_luminance")
+#define RB_TEX_HDDAGI_SCREEN_PROBE_RECEIVER_GEOMETRY SNAME("receiver_geometry")
 
 #define RB_SCOPE_GI SNAME("rbgi")
 #define RB_SCOPE_HDDAGI SNAME("hddagi")
@@ -346,6 +362,8 @@ private:
 
 			uint32_t upper_region_world_pos[3];
 			int occlusion_offset;
+			uint32_t rigid_region;
+			uint32_t pad[3];
 		};
 
 		HddagiPreprocessShaderRD preprocess;
@@ -444,6 +462,8 @@ private:
 
 			int32_t probe_axis_size[3];
 			uint32_t dirty_dynamic_update;
+			uint32_t refresh_static;
+			uint32_t pad[3];
 		};
 
 		enum {
@@ -583,10 +603,16 @@ private:
 
 			float sky_color[4];
 
-			uint32_t dynamic_candidate_count;
-			float dynamic_sampling_distance;
-			float dynamic_sampling_radius;
-			uint32_t dynamic_sampling_reserved;
+			// Specular tracing reuses the stochastic-only slot to stay within 128 bytes.
+			union {
+				struct {
+					uint32_t dynamic_candidate_count;
+					float dynamic_sampling_distance;
+					float dynamic_sampling_radius;
+					uint32_t dynamic_sampling_reserved;
+				};
+				float rigid_bounds[4];
+			};
 		};
 
 		struct ScreenProbeSVGFPreparePushConstant {
@@ -620,6 +646,94 @@ private:
 
 	} hddagi_shader;
 
+	struct DirectionalShader {
+		enum ScreenProbeMode {
+			SCREEN_PROBE_MODE_SURFACE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_REPROJECT,
+			SCREEN_PROBE_MODE_DIRECTIONAL_REPROJECT_ADAPTIVE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_TRACE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_TRACE_MULTISAMPLE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_ACCUMULATE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_GUIDE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_TRACE_GUIDED,
+			SCREEN_PROBE_MODE_DIRECTIONAL_ACCUMULATE_GUIDED,
+			SCREEN_PROBE_MODE_DIRECTIONAL_IMPORTANCE_MULTISAMPLE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_IRRADIANCE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_RESOLVE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_RESOLVE_SVGF,
+			SCREEN_PROBE_MODE_APPLY,
+			SCREEN_PROBE_MODE_APPLY_SVGF,
+			SCREEN_PROBE_MODE_APPLY_AO,
+			SCREEN_PROBE_MODE_APPLY_SVGF_AO,
+			SCREEN_PROBE_MODE_SPECULAR_TRACE,
+			SCREEN_PROBE_MODE_SPECULAR_TRACE_EMITTERS,
+			SCREEN_PROBE_MODE_SPECULAR_APPLY,
+			SCREEN_PROBE_MODE_SPECULAR_UPSCALE,
+			SCREEN_PROBE_MODE_SPECULAR_RETRACE,
+			SCREEN_PROBE_MODE_ADAPTIVE_MARK,
+			SCREEN_PROBE_MODE_ADAPTIVE_SPAWN,
+			SCREEN_PROBE_MODE_DIRECTIONAL_RESOLVE_ADAPTIVE,
+			SCREEN_PROBE_MODE_DIRECTIONAL_RESOLVE_SVGF_ADAPTIVE,
+			SCREEN_PROBE_MODE_MAX,
+		};
+
+		enum ScreenProbeSkyMode {
+			SCREEN_PROBE_SKY_DISABLED,
+			SCREEN_PROBE_SKY_COLOR,
+			SCREEN_PROBE_SKY_TEXTURE,
+		};
+
+		struct ScreenProbePushConstant {
+			enum {
+				FLAG_DETAIL_TRACE = 1u << 0u,
+				FLAG_INTERLEAVED_DIRECTIONS = 1u << 1u,
+				FLAG_DIRECTIONAL_HISTORY_VALID = 1u << 3u,
+				FLAG_DIRECTIONAL_MOTION_VALID = 1u << 5u,
+				FLAG_DETAIL_TRACE_QUALITY_SHIFT = 7u,
+				FLAG_SPECULAR_SCREEN_RADIANCE_VALID = 1u << 4u,
+				FLAG_UNIFORM_PLACEMENT_JITTER = 1u << 9u,
+				FLAG_INTERLEAVED_SPECULAR = 1u << 10u,
+				FLAG_SPECULAR_CHECKERBOARD = 1u << 11u,
+				FLAG_EMITTER_HISTORY_VALID = 1u << 12u,
+			};
+
+			int32_t screen_size[2];
+			uint32_t diffuse_shift;
+			uint32_t specular_retrace_shift;
+
+			int32_t probe_size;
+			uint32_t view_index;
+			uint32_t frame_index;
+			uint32_t flags;
+
+			float normal_bias;
+			float spatial_depth_tolerance_scale;
+			float history_depth_tolerance;
+			float history_normal_threshold;
+
+			uint32_t candidate_count;
+			uint32_t sky_mode;
+			float sky_energy;
+			uint32_t detail_trace_mip_count;
+
+			float sky_color[4];
+		};
+
+		struct ScreenProbeSpecularPushConstant {
+			ScreenProbePushConstant base;
+
+			float eye_offset_exposure[4];
+			float rigid_bounds[4];
+		};
+
+		HddagiDirectionalShaderRD screen_probe;
+		RID screen_probe_shader;
+		RID screen_probe_shader_version[SCREEN_PROBE_MODE_MAX];
+		RID screen_probe_pipeline[SCREEN_PROBE_MODE_MAX];
+		bool screen_probe_available = false;
+
+	} directional_shader;
+
 public:
 	static GI *get_singleton() { return singleton; }
 	bool is_hddagi_irradiance_cache_multibounce_shader_ready() const;
@@ -649,6 +763,9 @@ public:
 
 		RID scene_data_ubo;
 		RID screen_probe_scene_data_ubo;
+		bool directional_active = false;
+		HDDAGIDirectionalSVGF directional_svgf;
+		HDDAGIDirectionalSVGF directional_specular_svgf;
 		HDDAGIScreenProbeSVGF screen_probe_svgf;
 		HDDAGIScreenProbeSVGF screen_probe_specular_svgf;
 		HDDAGIScreenProbeIrradianceCache screen_probe_irradiance_cache;
@@ -781,11 +898,25 @@ public:
 			static const Vector3i DIRTY_ALL;
 			Vector3i dirty_regions; //(0,0,0 is not dirty, negative is refresh from the end, DIRTY_ALL is refresh all.
 
+			struct RigidRegion {
+				Vector3i from;
+				Vector3i end;
+			};
+			LocalVector<RigidRegion> pending_rigid_regions;
+			AABB pending_rigid_bounds;
+			LocalVector<RigidRegion> rigid_regions;
+			HDDAGIRigidCache::StaticPatch rigid_patches[HDDAGIRigidCache::PATCH_COUNT];
+			RID rigid_prefix;
+			Vector3i rigid_prefix_from;
+			Vector3i rigid_prefix_size;
+
 			RID light_process_buffer;
 			RID light_process_dispatch_buffer;
 			RID light_process_dispatch_buffer_copy;
 
 			RID light_position_bufer;
+			Vector<uint8_t> previous_dynamic_lights;
+			bool dynamic_light_changed = false;
 
 			bool static_lights_dirty = true;
 			bool dynamic_lights_dirty = true;
@@ -794,13 +925,20 @@ public:
 				uint32_t position;
 				uint32_t albedo;
 				uint32_t emission;
-				uint32_t normal;
+				uint32_t occlusion;
+				uint32_t source_emission;
 			};
 
 			uint32_t motion_accum = 0;
 			uint16_t latest_version = 0;
 
 			float baked_exposure_normalization = 1.0;
+		};
+
+		struct CascadeBuffer {
+			Cascade::UBO cascades[MAX_CASCADES];
+			float rigid_min[4];
+			float rigid_max[4];
 		};
 
 		Vector3i cascade_size;
@@ -824,6 +962,15 @@ public:
 
 		RID light_process_buffer_render;
 		RID light_process_dispatch_buffer_render;
+		RendererSceneRender::HDDAGIRigidInstances rigid_instances;
+		HDDAGIRigidCache rigid_cache;
+		AABB rigid_bounds;
+		AABB rigid_change_bounds;
+		AABB previous_rigid_change_bounds;
+		uint32_t rigid_cache_age = 0;
+		uint32_t next_rigid_cascade = 1;
+		void clear_rigid_patches(Cascade &r_cascade);
+		void update_rigid_instances(const RendererSceneRender::HDDAGIRigidInstances &p_instances, uint32_t p_visible_layers);
 
 		RID lightprobe_specular_tex;
 		RID lightprobe_specular_data;
@@ -853,6 +1000,7 @@ public:
 		uint32_t sampling_cache_buffer_cascade_size = 0;
 
 		uint32_t update_frame = 0;
+		uint32_t probe_frame = 0;
 		uint32_t frames_to_converge = 6;
 
 		bool using_probe_filter = true;
@@ -881,6 +1029,9 @@ public:
 
 		uint32_t version = 0;
 		uint32_t render_pass = 0;
+		bool screen_probe_emitters_written = false;
+		Vector3 screen_probe_receiver_origin;
+		float screen_probe_previous_energy = 1.0f;
 		bool screen_probe_history_initialized = false;
 		int32_t screen_probe_history_probe_size = 0;
 		Size2i screen_probe_history_gi_size;
@@ -1016,6 +1167,22 @@ public:
 		float pad2;
 	};
 
+	struct DirectionalSceneData {
+		float inv_projection[2][16];
+		float cam_transform[16];
+		float projection[2][16];
+		float radiance_inverse_xform[12];
+		float previous_cam_inv_transform[16];
+		float previous_inv_projection[2][16];
+		float taa_jitter_uv[4];
+		float previous_projection[2][16];
+		float previous_cam_transform[16];
+		float receiver_camera_offset[4];
+		float short_range_ao[4];
+		float contact_min[4];
+		float contact_max[4];
+	};
+
 	struct ScreenProbeSceneData {
 		float inv_projection[2][16];
 		float cam_transform[16];
@@ -1112,6 +1279,7 @@ public:
 
 	void setup_voxel_gi_instances(RenderDataRD *p_render_data, Ref<RenderSceneBuffersRD> p_render_buffers, const Transform3D &p_transform, const PagedArray<RID> &p_voxel_gi_instances, uint32_t &r_voxel_gi_instances_used);
 	void process_gi(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_hddagi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices, uint32_t p_view_count, const Projection *p_projections, const Vector3 *p_eye_offsets, const Transform3D &p_cam_transform, const PagedArray<RID> &p_voxel_gi_instances);
+	void process_directional_probes(const RenderDataRD *p_render_data, const RID *p_normal_roughness_slices, const RID *p_receiver_flags_slices, const RID *p_hiz_slices, const RID *p_previous_screen_color_slices, const RID *p_previous_screen_depth_slices, bool p_previous_screen_color_valid, Size2i p_hiz_size, uint32_t p_hiz_mip_count, bool p_detail_trace, float p_exposure_normalization, float p_ibl_exposure_normalization, float p_normal_bias);
 	void process_hddagi_screen_probes(Ref<RenderSceneBuffersRD> p_render_buffers, const RID *p_normal_roughness_slices, const RID *p_hiz_slices, const RID *p_previous_screen_color_slices, const RID *p_previous_screen_depth_slices, bool p_previous_screen_color_valid, Size2i p_hiz_size, uint32_t p_hiz_mip_count, bool p_detail_trace, RID p_environment, uint32_t p_view_count, Size2i p_gi_size, const Projection *p_projections, const Vector3 *p_eye_offsets, const Vector2 &p_taa_jitter, const Transform3D &p_cam_transform, float p_exposure_normalization, float p_ibl_exposure_normalization, int p_probe_size, float p_normal_bias, RSE::EnvironmentHDDAGIScreenProbeMode p_mode, bool p_debug_montage, bool p_force_specular_reflections);
 	void disable_hddagi_screen_probes(Ref<RenderSceneBuffersRD> p_render_buffers);
 

@@ -67,6 +67,8 @@ struct CascadeData {
 
 layout(set = 0, binding = 13, std140) uniform Cascades {
 	CascadeData data[MAX_CASCADES];
+	vec4 rigid_min;
+	vec4 rigid_max;
 }
 cascades;
 
@@ -389,6 +391,7 @@ shared uvec3 neighbours_accum[LIGHTPROBE_OCT_SIZE * LIGHTPROBE_OCT_SIZE];
 shared vec3 neighbors[LIGHTPROBE_OCT_SIZE * LIGHTPROBE_OCT_SIZE];
 shared uvec3 ambient_accum;
 shared int probe_history_index;
+shared uint rigid_history_remaining;
 
 // MODE_PROCESS
 #endif
@@ -411,7 +414,8 @@ ivec3 modi(ivec3 value, ivec3 p_y) {
 	return mix(value % p_y, p_y - ((abs(value) - ivec3(1)) % p_y) - 1, lessThan(sign(value), ivec3(0)));
 }
 
-#define FRAME_MASK 0x0FFFFFFF
+#define FRAME_MASK 0x003FFFFFu
+#define RIGID_HISTORY_SHIFT 22u
 #define FORCE_UPDATE_MASK 0xF0000000
 #define FORCE_UPDATE_SHIFT 28
 
@@ -442,6 +446,7 @@ void main() {
 
 		// Fetch frame.
 		uint frame = imageLoad(lightprobe_update_frames, probe_texture_pos).r;
+		rigid_history_remaining = (frame >> RIGID_HISTORY_SHIFT) & 63u;
 		uint forced_update = frame >> FORCE_UPDATE_SHIFT;
 		if (forced_update > 0) {
 			// Check whether it must force the update
@@ -453,7 +458,7 @@ void main() {
 		bool geom_proximity = imageLoad(lightprobe_geometry_proximity, probe_texture_pos).r > 0.5;
 		if (geom_proximity) {
 			bool camera_visible = imageLoad(lightprobe_camera_visibility, probe_texture_pos).r > 0.5;
-			process = camera_visible;
+			process = camera_visible || rigid_history_remaining > 0u;
 		}
 
 		if (!process) {
@@ -479,6 +484,9 @@ void main() {
 			probe_history_index = int(local_frame) % params.history_size;
 			frame = ((local_frame + 1) & FRAME_MASK) | (frame & FORCE_UPDATE_MASK);
 			// Store it back.
+			if (rigid_history_remaining > 0u) {
+				frame |= (rigid_history_remaining - 1u) << RIGID_HISTORY_SHIFT;
+			}
 			imageStore(lightprobe_update_frames, probe_texture_pos, uvec4(frame));
 
 		} else {
@@ -551,6 +559,25 @@ void main() {
 			if (region_version != version) {
 				cache_valid = false;
 				cache_invalidated_debug = (hit_cascade == params.cascade) ? vec3(0.0, 4.00, 0.0) : vec3(4.0, 0, 0.0);
+			}
+		}
+	}
+
+	if (cache_valid && cascades.rigid_min.w != 0.0) {
+		vec3 inv_dir = mix(vec3(-1.0), vec3(1.0), greaterThanEqual(ray_dir, vec3(0.0))) / max(abs(ray_dir), vec3(1e-8));
+		vec3 t0 = (cascades.rigid_min.xyz - ray_pos) * inv_dir;
+		vec3 t1 = (cascades.rigid_max.xyz - ray_pos) * inv_dir;
+		vec3 near_t = min(t0, t1);
+		vec3 far_t = max(t0, t1);
+		float entry = max(0.0, max(near_t.x, max(near_t.y, near_t.z)));
+		if (entry <= min(far_t.x, min(far_t.y, far_t.z))) {
+			if (hit) {
+				ivec3 local_cell = (hit_cell - cascades.data[hit_cascade].region_world_offset * REGION_SIZE) & (params.grid_size - 1);
+				float cell_size = 1.0 / cascades.data[hit_cascade].to_cell;
+				vec3 endpoint = cascades.data[hit_cascade].offset + (vec3(local_cell) + 0.5) * cell_size;
+				cache_valid = dot(endpoint - ray_pos, ray_dir) + 2.0 * cell_size < entry;
+			} else {
+				cache_valid = false;
 			}
 		}
 	}
@@ -691,6 +718,21 @@ void main() {
 
 	moving_average /= params.history_size;
 
+	// Reflections on transparent geometry sample a single probe direction. Keep
+	// that direction temporally stable even when a moving occluder refreshes
+	// the diffuse response every frame.
+	vec3 specular_light = vec3(moving_average) / float(1 << FP_BITS);
+
+	// Keep the full ring consistent. Until it has turned over, favor the two
+	// latest samples near moving geometry, then fade back to the full average.
+	if (rigid_history_remaining > 0u) {
+		ivec3 recent_pos = cache_texture_pos;
+		recent_pos.z += probe_history_index == 0 ? params.history_size - 1 : -1;
+		uvec3 recent = rgbe_decode_fp(imageLoad(lightprobe_moving_average_history, recent_pos).r, FP_BITS);
+		float weight = float(rigid_history_remaining) / float(params.history_size);
+		moving_average = uvec3(mix(vec3(moving_average), vec3(new_val) * 0.75 + vec3(recent) * 0.25, weight));
+	}
+
 	if (params.store_ambient_texture) {
 		atomicAdd(ambient_accum.r, moving_average.r);
 		atomicAdd(ambient_accum.g, moving_average.g);
@@ -706,7 +748,6 @@ void main() {
 	// Compute specular, diffuse, ambient
 
 	vec3 diffuse_light = vec3(0);
-	vec3 specular_light = light;
 
 	for (uint i = 0; i < neighbour_max_weights; i++) {
 		uint n = neighbour_weights[probe_index * neighbour_max_weights + i];

@@ -62,6 +62,7 @@ struct ProcessVoxel {
 	uint albedo_normal; // 0 - 16, 17 - 31 normal in octahedral format
 	uint emission; // RGBE emission
 	uint occlusion; // cached 4 bits occlusion for each 8 neighboring probes
+	uint source_emission; // Preserve unlit emission when a rigid occluder changes static shadows.
 };
 
 #endif
@@ -238,6 +239,8 @@ layout(push_constant, std430) uniform Params {
 
 	ivec3 upper_region_world_pos;
 	int occlusion_offset;
+	uint rigid_region;
+	uint pad[3];
 }
 params;
 
@@ -405,6 +408,9 @@ void main() {
 	if (thread_active) {
 		src_pos = (ivec3(src_process_voxels.data[src_index].position) >> ivec3(0, 7, 14)) & ivec3(0x7F);
 		inside_area = all(greaterThanEqual(src_pos, params.offset)) && all(lessThan(src_pos, params.limit));
+		if (params.rigid_region != 0u) {
+			inside_area = !inside_area;
+		}
 
 		if (!inside_area) {
 			ivec3 light_pos = src_pos + params.scroll;
@@ -448,6 +454,7 @@ void main() {
 		dst_process_voxels.data[index].albedo_normal = src_process_voxels.data[src_index].albedo_normal;
 		dst_process_voxels.data[index].emission = src_process_voxels.data[src_index].emission;
 		dst_process_voxels.data[index].occlusion = src_process_voxels.data[src_index].occlusion;
+		dst_process_voxels.data[index].source_emission = src_process_voxels.data[src_index].source_emission;
 	}
 #endif
 
@@ -741,7 +748,7 @@ void main() {
 
 		if (index < params.maximum_light_cells) {
 			ivec3 metadata_pos = base_dst_pos + ivec3(0, params.grid_size.y * params.cascade, 0);
-			imageStore(voxel_neighbours, metadata_pos, uvec4(neighbour_voxels | LIGHT_CELL_VALID_BIT));
+			imageStore(voxel_neighbours, metadata_pos, uvec4(neighbour_voxels | LIGHT_CELL_VALID_BIT | (any(greaterThan(emission_accum.rgb, vec3(0.0))) ? (1u << 28u) : 0u)));
 			normal_accum = normalize(normal_accum);
 			albedo_accum.rgb /= albedo_accum.a;
 			emission_accum.rgb /= emission_accum.a;
@@ -759,6 +766,7 @@ void main() {
 
 			dst_process_voxels.data[index].albedo_normal = albedo_norm;
 			dst_process_voxels.data[index].emission = rgbe_encode(emission_accum.rgb);
+			dst_process_voxels.data[index].source_emission = rgbe_encode(emission_accum.rgb);
 
 			dst_process_voxels.data[index].occlusion = occlusionu;
 		} else {
@@ -836,6 +844,12 @@ void main() {
 #ifdef MODE_LIGHTPROBE_GEOMETRY_PROXIMITY
 
 	ivec3 probe = ivec3(gl_GlobalInvocationID.xyz);
+	if (params.rigid_region != 0u) {
+		probe += params.offset / REGION_SIZE;
+		if (any(greaterThan(probe, params.limit / REGION_SIZE))) {
+			return;
+		}
+	}
 
 	if (any(greaterThanEqual(probe, params.probe_axis_size))) {
 		return;
@@ -883,7 +897,11 @@ void main() {
 	ivec3 tex_pos = ivec3(probe_to_tex(probe), params.cascade);
 
 	uint frame = imageLoad(lightprobe_frames, tex_pos).r;
-	frame &= 0x0FFFFFFF; // Clear update frames counter
+	// Bits 22..27 count down until the old rigid lighting leaves the history ring.
+	frame &= 0x003FFFFFu;
+	if (params.rigid_region != 0u) {
+		frame |= uint(params.ray_hit_cache_frames) << 22u;
+	}
 	frame |= uint(params.probe_update_frames) << 28; // Reset frames counter.
 
 	imageStore(lightprobe_frames, tex_pos, uvec4(frame));

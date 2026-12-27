@@ -83,6 +83,9 @@ void GI::disable_hddagi_screen_probes(Ref<RenderSceneBuffersRD> p_render_buffers
 				RD::get_singleton()->free_rid(rbgi->screen_probe_scene_data_ubo);
 				rbgi->screen_probe_scene_data_ubo = RID();
 			}
+			rbgi->directional_svgf.clear();
+			rbgi->directional_specular_svgf.clear();
+			rbgi->directional_active = false;
 			rbgi->screen_probe_svgf.clear();
 			rbgi->screen_probe_specular_svgf.clear();
 			rbgi->screen_probe_irradiance_cache.clear();
@@ -832,7 +835,16 @@ void GI::process_hddagi_screen_probes(Ref<RenderSceneBuffersRD> p_render_buffers
 	svgf_prepare_push_constant.input_radiance_max = SCREEN_PROBE_SVGF_INPUT_RADIANCE_MAX;
 	svgf_prepare_push_constant.input_hit_distance_max = SCREEN_PROBE_SVGF_INPUT_HIT_DISTANCE_MAX;
 	HDDAGIShader::ScreenProbeSpecularPushConstant specular_push_constant = {};
+	static_assert(sizeof(specular_push_constant) == 128);
 	specular_push_constant.base = push_constant;
+	memset(specular_push_constant.base.rigid_bounds, 0, sizeof(specular_push_constant.base.rigid_bounds));
+	if (specular_reflections && hddagi->rigid_bounds.has_surface()) {
+		Vector3 center = hddagi->rigid_bounds.get_center() - p_cam_transform.origin;
+		specular_push_constant.base.rigid_bounds[0] = center.x;
+		specular_push_constant.base.rigid_bounds[1] = center.y;
+		specular_push_constant.base.rigid_bounds[2] = center.z;
+		specular_push_constant.base.rigid_bounds[3] = hddagi->rigid_bounds.size.length_squared() * 0.25f;
+	}
 	specular_push_constant.base.flags = (specular_detail_trace ? uint32_t(HDDAGIShader::ScreenProbePushConstant::FLAG_DETAIL_TRACE) : 0u) |
 			(specular_motion_valid ? uint32_t(HDDAGIShader::ScreenProbePushConstant::FLAG_SPECULAR_MOTION_VALID) : 0u) |
 			(specular_screen_radiance_valid ? uint32_t(HDDAGIShader::ScreenProbePushConstant::FLAG_SPECULAR_SCREEN_RADIANCE_VALID) : 0u) |
