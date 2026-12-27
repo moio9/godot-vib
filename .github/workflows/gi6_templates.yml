@@ -1,0 +1,145 @@
+name: Godot Vib 4.8 stable GI6 export templates
+
+# A push with [templates] is also usable before this workflow reaches the default branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/gi6-48-stable]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[templates]')
+    name: ${{ matrix.target }} ${{ matrix.arch }} / ${{ matrix.mode }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release, debug]
+        target: [linux, windows, termux-x11]
+        include:
+          - target: linux
+            runner: ubuntu-24.04
+            arch: x86_64
+            python: x64
+          - target: windows
+            runner: windows-2025
+            arch: x86_64
+            python: x64
+          # The Termux:X11 preset runs the glibc ARM64 export inside Debian proot.
+          - target: termux-x11
+            runner: ubuntu-24.04-arm
+            arch: arm64
+            python: arm64
+    env:
+      MODE: ${{ matrix.mode }}
+      ARCH: ${{ matrix.arch }}
+      TARGET_OS: ${{ matrix.target }}
+      SCONS_CACHE_MSVC_CONFIG: "true"
+      PYTHONIOENCODING: utf8
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/godot-deps
+        with:
+          python-version: "3.13"
+          python-arch: ${{ matrix.python }}
+      - name: Install Wayland scanner for desktop Linux
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwayland-bin
+      - name: Build optimized export template
+        run: |
+          set -euo pipefail
+          case "$TARGET_OS" in
+            windows) flags=(platform=windows windows_subsystem=gui angle=no d3d12=no) ;;
+            linux) flags=(platform=linuxbsd x11=yes wayland=yes lto=full arflags=--thin) ;;
+            termux-x11) flags=(platform=linuxbsd x11=yes wayland=no opengl3=no lto=full arflags=--thin) ;;
+            *) exit 1 ;;
+          esac
+          scons -j4 "target=template_$MODE" "arch=$ARCH" "${flags[@]}" \
+            optimize=speed_trace debug_symbols=no accesskit=no vulkan=yes use_static_cpp=yes
+      - name: Check executable and stage Godot template names
+        run: |
+          set -euo pipefail
+          mkdir templates
+          if [[ "$TARGET_OS" == windows ]]; then
+            base="bin/godot.windows.template_$MODE.$ARCH"
+            exe="$base.console.exe"
+            cp "$base.exe" "templates/windows_${MODE}_$ARCH.exe"
+            cp "$exe" "templates/windows_${MODE}_${ARCH}_console.exe"
+          else
+            exe="bin/godot.linuxbsd.template_$MODE.$ARCH"
+            strip --strip-unneeded "$exe"
+            cp "$exe" "templates/linux_$MODE.$ARCH"
+          fi
+          "$exe" --version | tee version.log
+          grep -F '4.8.stable.' version.log
+          "$exe" --help > help.log
+          grep -F -- '--display-driver' help.log | grep -F vulkan
+          if [[ "$TARGET_OS" == termux-x11 ]]; then
+            readelf -l "$exe" | grep -F ld-linux-aarch64.so.1
+            grep -F -- '--display-driver' help.log | grep -F '"x11" ("vulkan"'
+            if grep -F -- '--display-driver' help.log | grep -F opengl3; then exit 1; fi
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gi6-${{ matrix.target }}-${{ matrix.arch }}-${{ matrix.mode }}
+          path: templates/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  package:
+    name: Package installable Godot templates
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            LICENSE.txt
+            COPYRIGHT.txt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: gi6-*
+          merge-multiple: true
+          path: templates
+      - name: Assemble and verify TPZ
+        shell: bash
+        run: |
+          set -euo pipefail
+          for mode in debug release; do
+            for file in "linux_$mode.x86_64" "linux_$mode.arm64" \
+                        "windows_${mode}_x86_64.exe" "windows_${mode}_x86_64_console.exe"; do
+              test -s "templates/$file"
+              chmod +x "templates/$file"
+            done
+          done
+          printf '4.8.stable\n' > templates/version.txt
+          cp LICENSE.txt COPYRIGHT.txt templates/
+          archive=godot-vib-4.8-stable-gi6-templates.tpz
+          zip -q "$archive" templates/*
+          unzip -t "$archive"
+          sha256sum "$archive" > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: godot-vib-4.8-stable-gi6-templates
+          path: |
+            godot-vib-4.8-stable-gi6-templates.tpz
+            SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 60
