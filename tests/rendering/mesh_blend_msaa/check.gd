@@ -5,10 +5,12 @@ var camera: Camera3D
 var records: Array = []
 var failures := 0
 var checks := 0
+var with_ssao := false
 
 func _initialize() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--out="): out = arg.trim_prefix("--out=")
+		if arg == "--with-ssao": with_ssao = true
 	DirAccess.make_dir_recursive_absolute(out)
 	call_deferred("run")
 
@@ -51,8 +53,12 @@ func run() -> void:
 	environment.ambient_light_energy = 1.0
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	environment.ss_shadow_enabled = false
+	environment.ssao_enabled = with_ssao
 	we.environment = environment
 	world.add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.shadow_enabled = false
+	world.add_child(sun)
 	# Close road/terrain surfaces plus a silhouette and a depth discontinuity.
 	plane(world, Vector2(24, 24), Vector3(0, -0.025, 0), Vector3.ZERO, Color(0.10, 0.65, 0.12))
 	plane(world, Vector2(5, 24), Vector3(0, 0.02, 0), Vector3(0, 13, 0.4), Color(0.65, 0.12, 0.08))
@@ -108,7 +114,7 @@ func run() -> void:
 			print("MESH_BLEND_MSAA_SAMPLE ", JSON.stringify(record))
 			check(dark_pixels == 0, "no invalid black pixels in unshaded road scene")
 			if enabled:
-				check(blend_pixels > 1000, "MSAA %d keeps Mesh Blend visibly active without another depth consumer" % msaa)
+				check(blend_pixels > 1000, "MSAA %d keeps Mesh Blend visibly active (SSAO=%s)" % [msaa, with_ssao])
 	FileAccess.open(out.path_join("measurements.json"), FileAccess.WRITE).store_string(JSON.stringify(records, "\t"))
 	print("MESH_BLEND_MSAA_RESULT checks=%d failures=%d" % [checks, failures])
 	world.queue_free()

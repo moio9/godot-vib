@@ -16,3 +16,8 @@ The unshaded colors also make invalid black pixels distinguishable from shadows.
 Before the fix the MSAA cases fail: the mask and blend read unresolved or differently
 sampled scene depth instead of the depth attachment that produced the blend metadata.
 This regression does not replace visual verification of authored game materials.
+
+Repeat with `--with-ssao` after `--` to exercise the same surfaces while SSAO also
+resolves scene depth. `position_check.gd` compiles the actual position helper on a
+local GPU device and checks finite reconstruction plus rejection of background,
+invalid depth, non-finite positions and a zero homogeneous denominator.
