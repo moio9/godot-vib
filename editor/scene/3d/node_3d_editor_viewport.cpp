@@ -7065,8 +7065,8 @@ Node3DEditorViewport::Node3DEditorViewport(Node3DEditor *p_spatial_editor, int p
 			TTRC("Displays the screen-space indirect lighting buffer. Requires SSIL to be enabled in Environment to have a visible effect."));
 	_add_advanced_debug_draw_mode_item(display_submenu, TTRC("SSGI"), VIEW_DISPLAY_DEBUG_SSGI, SupportedRenderingMethods::FORWARD_PLUS,
 			TTRC("Displays the screen-space global illumination buffer. Requires SSGI to be enabled in Environment to have a visible effect."));
-	_add_advanced_debug_draw_mode_item(display_submenu, TTRC("SSS"), VIEW_DISPLAY_DEBUG_SSS, SupportedRenderingMethods::FORWARD_PLUS,
-			TTRC("Displays the screen-space shadows buffer. Requires Subsurf Scatter Scattering to be enabled in Environment to have a visible effect."));
+	_add_advanced_debug_draw_mode_item(display_submenu, TTRC("Contact Shadows"), VIEW_DISPLAY_DEBUG_SSS, SupportedRenderingMethods::FORWARD_PLUS,
+			TTRC("Displays the first directional light's contact-shadow buffer. Requires contact shadows to be enabled in Project Settings and allowed on the light."));
 	display_submenu->add_separator();
 	_add_advanced_debug_draw_mode_item(display_submenu, TTRC("Voxel/Dynamic GI Buffer"), VIEW_DISPLAY_DEBUG_GI_BUFFER, SupportedRenderingMethods::FORWARD_PLUS,
 			TTRC("Requires Dynamic GI or VoxelGI to be enabled to have a visible effect."));

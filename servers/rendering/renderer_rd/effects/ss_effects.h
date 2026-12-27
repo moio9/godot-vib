@@ -53,7 +53,6 @@
 #include "servers/rendering/renderer_rd/shaders/effects/ssgi_temporal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/ssgi_upscale.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/subsurface_scattering.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/effects/screen_space_shadows.glsl.gen.h"
 #include "servers/rendering/rendering_server.h"
 #include "core/math/vector2i.h"
 
@@ -64,8 +63,6 @@
 #define RB_SCOPE_SSAO SNAME("rb_ssao")
 #define RB_SCOPE_SSR SNAME("rb_ssr")
 #define RB_SCOPE_SSCS SNAME("rb_sscs")
-#define RB_SCOPE_SSS SNAME("SSS")
-#define RB_TEX_SSS_SHADOW SNAME("Shadow")
 #define RB_SCOPE_SS_HIZ SNAME("rb_ss_hiz")
 
 #define RB_LINEAR_DEPTH SNAME("linear_depth")
@@ -240,7 +237,6 @@ public:
 
 	void sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, uint32_t p_contact_shadow_count);
 	void screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, const SSCSSettings &p_settings, const Projection *p_projections, Vector3 p_light_direction, uint32_t p_light_index, float p_blur, float p_taa_frame_count);
-	void gen_screen_space_shadows(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_normal_roughness, float p_depth_threshold, float p_trace_distance, float p_shadow_weight, int p_ray_steps, float p_light_radius, float p_thickness_falloff, float p_contact_distance, float p_fade_range, float p_history_weight, uint32_t p_frame_count, const Vector3 &p_camera_position, Transform3D light_dir, Projection p_projection, Transform3D p_view);
 
 private:
 	/* Settings */
@@ -708,47 +704,6 @@ private:
 		PipelineDeferredRD pipelines[SUBSURFACE_SCATTERING_MODE_MAX];
 	} sss;
 
-	struct ScreenSpaceShadowsPushConstant {
-		float screen_size_rcp[2];
-		float screen_size[2];
-
-		float light_dir[3];
-		float thickness;
-
-		float max_dist;
-		float intensity;
-		uint32_t sample_count;
-		uint32_t use_normals;
-
-		float camera_pos[3];
-		uint32_t frame_count;
-		float light_radius;
-		float thickness_falloff;
-		float contact_shadow_distance;
-		float shadow_fade_range;
-		float history_blend;
-		uint32_t use_history;
-		float history_pad[2];
-	};
-
-	struct ScreenSpaceShadowsData {
-		float proj[16];
-		float proj_inv[16];
-		float view[16];
-		float view_inv[16];
-	};
-
-	struct ScreenSpaceShadows {
-		ScreenSpaceShadowsPushConstant push_constant;
-		ScreenSpaceShadowsShaderRD shader;
-		RID shader_version;
-		RID pipelines[1];
-		RID ubo;
-		RID history_textures[2];
-		RID history_dummy;
-		Size2i history_size;
-		uint32_t history_index = 0;
-	} screen_space_shadows;
 };
 
 } // namespace RendererRD

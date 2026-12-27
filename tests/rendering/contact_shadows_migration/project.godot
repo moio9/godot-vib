@@ -1,0 +1,13 @@
+config_version=5
+[application]
+config/name="Standard contact shadows migration"
+[display]
+window/size/viewport_width=384
+window/size/viewport_height=256
+window/vsync/vsync_mode=0
+[rendering]
+renderer/rendering_method="forward_plus"
+lights_and_shadows/contact_shadow/enabled=true
+lights_and_shadows/contact_shadow/shadow_length=2
+mesh_blend/enabled=false
+debug/visibility_buffer/test_pattern=0

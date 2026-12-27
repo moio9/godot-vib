@@ -1524,18 +1524,7 @@ void Environment::_update_adjustment() {
 }
 
 void Environment::_update_screen_space_shadows() {
-	RS::get_singleton()->environment_set_screen_space_shadows(
-			environment,
-			ss_shadow_enabled,
-			ss_shadow_thickness,
-			ss_shadow_max_distance,
-			ss_shadow_strength,
-			ss_shadow_steps,
-			ss_shadow_light_radius,
-			ss_shadow_thickness_falloff,
-			ss_shadow_contact_distance,
-			ss_shadow_fade_range,
-			ss_shadow_history_weight);
+	// Compatibility storage only. Standard per-light contact shadows replace this pass.
 }
 
 // Private methods, constructor and destructor
@@ -1655,7 +1644,7 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 	}
 
-	if (!ss_shadow_enabled && p_property.name.begins_with("ss_shadow_") && p_property.name != "ss_shadow_enabled") {
+	if (p_property.name.begins_with("ss_shadow_")) {
 		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 	}
 }
@@ -1829,7 +1818,7 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_light_affect", PROPERTY_HINT_RANGE, "0.00,1,0.01"), "set_ssao_direct_light_affect", "get_ssao_direct_light_affect");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ssao_ao_channel_affect", PROPERTY_HINT_RANGE, "0.00,1,0.01"), "set_ssao_ao_channel_affect", "get_ssao_ao_channel_affect");
 
-	ADD_GROUP("SSS", "ss_shadow_");
+	// Legacy shadow properties are retained for loading existing projects.
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "ss_shadow_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_ss_shadow_enabled", "is_ss_shadow_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ss_shadow_thickness", PROPERTY_HINT_RANGE, "0.00,2.0,0.01"), "set_ss_shadow_thickness", "get_ss_shadow_thickness");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ss_shadow_max_distance", PROPERTY_HINT_RANGE, "0.00,2.0,0.01"), "set_ss_shadow_max_distance", "get_ss_shadow_max_distance");
