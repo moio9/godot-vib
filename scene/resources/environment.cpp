@@ -1530,6 +1530,10 @@ void Environment::_update_screen_space_shadows() {
 // Private methods, constructor and destructor
 
 void Environment::_validate_property(PropertyInfo &p_property) const {
+	if (p_property.name.begins_with("ss_shadow_")) {
+		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		return;
+	}
 	if (!Engine::get_singleton()->is_editor_hint()) {
 		return;
 	}
@@ -1641,10 +1645,6 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 	}
 
 	if (p_property.name == "background_intensity" && !GLOBAL_GET_CACHED(bool, "rendering/lights_and_shadows/use_physical_light_units")) {
-		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
-	}
-
-	if (p_property.name.begins_with("ss_shadow_")) {
 		p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 	}
 }
