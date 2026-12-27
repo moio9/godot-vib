@@ -21,3 +21,10 @@ Repeat with `--with-ssao` after `--` to exercise the same surfaces while SSAO al
 resolves scene depth. `position_check.gd` compiles the actual position helper on a
 local GPU device and checks finite reconstruction plus rejection of background,
 invalid depth, non-finite positions and a zero homogeneous denominator.
+
+Run `gi_camera_check.gd` with the same GPU arguments (and `--fixed-fps 60`) to
+exercise a moving object followed by a camera while HDDAGI scrolls its cascades.
+A GPU readback checks the object's explicit blend group at an interior pixel,
+with MSAA disabled, 2x, 4x and 8x, then repeats after stopping. Before the camera
+UBO fix, 39 of 144 checks fail: the separate visibility pass uses a voxelization
+camera on moving MSAA frames. All stationary and non-MSAA checks pass.

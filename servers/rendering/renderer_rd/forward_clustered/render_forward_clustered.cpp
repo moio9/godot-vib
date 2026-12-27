@@ -1401,7 +1401,7 @@ void RenderForwardClustered::_setup_lightmaps(const RenderDataRD *p_render_data,
 	}
 }
 
-void RenderForwardClustered::_render_visibility_buffer_pass(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization) {
+void RenderForwardClustered::_render_visibility_buffer_pass(RenderDataRD *p_render_data, const RendererRD::MaterialStorage::Samplers &p_samplers, bool p_reverse_cull, const SceneShaderForwardClustered::ShaderSpecialization &p_base_specialization, uint32_t p_uniform_buffer_index) {
 	ERR_FAIL_NULL(p_render_data);
 
 	if (p_render_data->reflection_probe.is_valid()) {
@@ -1446,7 +1446,10 @@ void RenderForwardClustered::_render_visibility_buffer_pass(RenderDataRD *p_rend
 		framebuffer = need_aux ? FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), vb_vis, vb_aux) : FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), vb_vis);
 	}
 
-	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, false, RID(), p_samplers, 0);
+	// HDDAGI can voxelize scrolling cascades before the main depth prepass,
+	// consuming the first scene UBOs. Reuse the actual camera's depth-prepass
+	// UBO rather than treating index zero as the current view.
+	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, nullptr, false, RID(), p_samplers, p_uniform_buffer_index);
 
 	RenderListParameters render_list_params(
 			render_list[RENDER_LIST_OPAQUE].elements.ptr(),
@@ -3267,7 +3270,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool visibility_debug = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VISIBILITY_BUFFER;
 	const bool mesh_blend_requires_visibility_pass = _mesh_blend_enabled() && !mesh_blend_main_pass;
 	if (visibility_debug || mesh_blend_requires_visibility_pass) {
-		_render_visibility_buffer_pass(p_render_data, samplers, reverse_cull, base_specialization);
+		_render_visibility_buffer_pass(p_render_data, samplers, reverse_cull, base_specialization, depth_prepass_uniform_buffer_index);
 	}
 
 	if (rb_data.is_valid()) {
