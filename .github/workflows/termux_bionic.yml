@@ -1,0 +1,77 @@
+name: GI6 Termux Bionic ARM64
+on:
+  push:
+    branches: [port/gi6-termux-bionic]
+    paths: [.github/workflows/termux_bionic.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      ENGINE_SHA: 971b95837b63b997372d327057272b1c7e406bf9
+    steps:
+      - name: Fetch Termux builder and Godot 4.8 patches
+        uses: actions/checkout@v6
+        with:
+          repository: termux/termux-packages
+          ref: abe18193598e6cc558dead28960bc899c49d5f91
+          persist-credentials: false
+      - name: Configure GI6 release template
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://github.com/moio9/godot-vib/archive/$ENGINE_SHA.tar.gz"
+          curl -fsSL --retry 3 "$url" -o "$RUNNER_TEMP/engine.tar.gz"
+          digest=$(sha256sum "$RUNNER_TEMP/engine.tar.gz" | cut -d' ' -f1)
+          echo "$ENGINE_SHA $digest" > "$RUNNER_TEMP/source.txt"
+          recipe=x11-packages/godot/build.sh
+          # Keep the project's rendering driver instead of defaulting to OpenGL.
+          mv x11-packages/godot/main.cpp.patch "$RUNNER_TEMP/"
+          echo "b3caa79a04ea47e71fae098650085e96f570f9cb1fb652a5d363ffb0a6181ac9  $recipe" | sha256sum -c -
+          sed -i \
+            -e "s|^TERMUX_PKG_SRCURL=.*|TERMUX_PKG_SRCURL=\"$url\"|" \
+            -e "s|^TERMUX_PKG_SHA256=.*|TERMUX_PKG_SHA256=$digest|" \
+            -e 's/^TERMUX_PKG_AUTO_UPDATE=true/TERMUX_PKG_AUTO_UPDATE=false/' \
+            -e 's/platform=linuxbsd /platform=linuxbsd target=template_release x11=yes wayland=no vulkan=yes accesskit=no debug_symbols=no /' \
+            -e 's/godot\.linuxbsd\.editor\./godot.linuxbsd.template_release./g' \
+            -e 's|^\s*verbose=1$|\t\tverbose=0|' "$recipe"
+          bash -n "$recipe"
+          grep -F 'target=template_release' "$recipe"
+      - name: Cross-compile with the Termux toolchain
+        shell: bash
+        run: |
+          set -eo pipefail
+          ./scripts/run-docker.sh ./build-package.sh -I -C -f -a aarch64 godot \
+            2>&1 | tee "$RUNNER_TEMP/build.log" | awk 'NR % 100 == 1 || /error:|failed|ERROR/ {print; fflush()}'
+      - name: Verify native Bionic ABI and stage standalone template
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir stage
+          dpkg-deb -x output/godot_*_aarch64.deb "$RUNNER_TEMP/pkg"
+          cp "$RUNNER_TEMP/pkg/data/data/com.termux/files/usr/bin/godot" stage/linux_release.arm64
+          cd stage
+          cp "$RUNNER_TEMP/source.txt" .
+          readelf -hldV linux_release.arm64 > elf.txt
+          grep -F AArch64 elf.txt
+          grep -F 'Requesting program interpreter: /system/bin/linker64]' elf.txt
+          grep -F 'Shared library: [libc.so]' elf.txt
+          if grep -E 'ld-linux|libc\.so\.6|GLIBC_' elf.txt; then exit 1; fi
+          sha256sum linux_release.arm64 > SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gi6-termux-bionic-arm64-release
+          path: stage/
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: termux-build-log
+          path: ${{ runner.temp }}/build.log
+          retention-days: 3
