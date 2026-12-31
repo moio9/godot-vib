@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     env:
-      ENGINE_SHA: 971b95837b63b997372d327057272b1c7e406bf9
+      ENGINE_SHA: ${{ github.sha }}
     steps:
       - name: Fetch Termux builder and Godot 4.8 patches
         uses: actions/checkout@v6
