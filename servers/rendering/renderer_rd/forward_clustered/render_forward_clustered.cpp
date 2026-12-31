@@ -1811,12 +1811,17 @@ void RenderForwardClustered::_process_sscs(Ref<RenderSceneBuffersRD> p_render_bu
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
 	RendererRD::SSEffects::SSCSSettings settings;
-	settings.quality = RSE::ScreenSpaceContactShadowsLength(GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/contact_shadow/shadow_length"));
+	const int filter = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/contact_shadow/filter");
+	if (filter > RendererRD::SSEffects::SSCS_FILTER_ORIGINAL && filter < RendererRD::SSEffects::SSCS_FILTER_MAX) {
+		settings.filter = RendererRD::SSEffects::SSCSFilter(filter);
+	}
+	const int length = GLOBAL_GET_CACHED(int, "rendering/lights_and_shadows/contact_shadow/shadow_length");
+	settings.quality = RSE::ScreenSpaceContactShadowsLength(CLAMP(length, 0, int(RSE::SCREEN_SPACE_CONTACT_SHADOWS_LENGTH_LONG)));
 	settings.surface_thickness = GLOBAL_GET_CACHED(float, "rendering/lights_and_shadows/contact_shadow/surface_thickness");
 
 	Transform3D inverse_transform = p_transform.affine_inverse();
 
-	ss_effects->sscs_allocate_buffers(p_render_buffers, rb_data->ss_effects_data.sscs, p_contact_shadows.size());
+	ss_effects->sscs_allocate_buffers(p_render_buffers, rb_data->ss_effects_data.sscs, p_contact_shadows.size(), settings.filter != RendererRD::SSEffects::SSCS_FILTER_ORIGINAL);
 
 	for (uint32_t i = 0; i < p_contact_shadows.size(); i++) {
 		RID light_instance = p_render_shadows[p_contact_shadows[i]].light;
@@ -1829,6 +1834,17 @@ void RenderForwardClustered::_process_sscs(Ref<RenderSceneBuffersRD> p_render_bu
 		Vector3 light_direction = inverse_transform.basis.xform(light_transform.basis.xform(Vector3(0, 0, 1))).normalized();
 
 		float blur = light_storage->light_get_param(base, RSE::LIGHT_PARAM_CONTACT_SHADOW_BLUR);
+
+		if (settings.filter != RendererRD::SSEffects::SSCS_FILTER_ORIGINAL) {
+			// Match the PCSS cone and the last cascade's fade in LightStorage::update_light_buffers().
+			const float angle = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SIZE);
+			const float shadow_blur = light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_BLUR);
+			settings.penumbra_slope = angle > 0.0f && shadow_blur > 0.0f ? Math::tan(Math::deg_to_rad(MIN(angle, 89.9f))) * shadow_blur : 0.0f;
+			const RSE::LightDirectionalShadowMode mode = light_storage->light_directional_get_shadow_mode(base);
+			const int last_split = mode == RSE::LIGHT_DIRECTIONAL_SHADOW_ORTHOGONAL ? 0 : (mode == RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS ? 1 : 3);
+			settings.fade_to = light_storage->light_instance_get_directional_shadow_split(light_instance, last_split);
+			settings.fade_from = settings.fade_to * MIN(light_storage->light_get_param(base, RSE::LIGHT_PARAM_SHADOW_FADE_START), 0.999f);
+		}
 
 		ss_effects->screen_space_contact_shadows(p_render_buffers, rb_data->ss_effects_data.sscs, settings, p_projections, light_direction, i, blur, p_taa_frame_count);
 	}
@@ -2070,6 +2086,8 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 		if (p_use_sscs) {
 			_process_sscs(rb, p_render_data->scene_data->view_projection, p_render_data->scene_data->cam_transform, p_render_data->contact_shadows, p_render_data->render_shadows, p_render_data->scene_data->taa_frame_count);
+		} else if (rb->has_texture(RB_SCOPE_SSCS, RB_SSCS)) {
+			rb->clear_context(RB_SCOPE_SSCS);
 		}
 
 		if (p_use_ssr) {

@@ -401,10 +401,26 @@ SSEffects::SSEffects() {
 			sscs_modes.push_back("\n#define READ_COUNT 2\n");
 			sscs_modes.push_back("\n#define READ_COUNT 3\n");
 			sscs_modes.push_back("\n#define READ_COUNT 4\n");
+			sscs.filter_supported = RD::get_singleton()->texture_is_format_supported_for_usage(RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT);
+			if (sscs.filter_supported) {
+				for (int i = 0; i < SCREEN_SPACE_CONTACT_SHADOWS_MAX; i++) {
+					sscs_modes.push_back(sscs_modes[i] + "#define ADAPTIVE\n");
+				}
+
+				Vector<String> filter_modes;
+				filter_modes.push_back("\n#define FILTER_RADIUS 1\n");
+				filter_modes.push_back("\n#define FILTER_RADIUS 2\n");
+				sscs.filter_shader.initialize(filter_modes);
+				sscs.filter_shader_version = sscs.filter_shader.version_create();
+				for (int i = 0; i < filter_modes.size(); i++) {
+					sscs.filter_pipelines[i].create_compute_pipeline(sscs.filter_shader.version_get_shader(sscs.filter_shader_version, i));
+				}
+			}
+
 			sscs.sscs_shader.initialize(sscs_modes);
 			sscs.sscs_shader_version = sscs.sscs_shader.version_create();
 
-			for (uint32_t i = 0; i < SCREEN_SPACE_CONTACT_SHADOWS_MAX; i++) {
+			for (int i = 0; i < sscs_modes.size(); i++) {
 				sscs.sscs_pipelines[i].create_compute_pipeline(sscs.sscs_shader.version_get_shader(sscs.sscs_shader_version, i));
 			}
 
@@ -536,8 +552,14 @@ SSEffects::~SSEffects() {
 	}
 
 	{
-		for (int i = 0; i < SCREEN_SPACE_CONTACT_SHADOWS_MAX; i++) {
-			sscs.sscs_pipelines[i].free();
+		if (sscs.filter_supported) {
+			for (PipelineDeferredRD &pipeline : sscs.filter_pipelines) {
+				pipeline.free();
+			}
+			sscs.filter_shader.version_free(sscs.filter_shader_version);
+		}
+		for (PipelineDeferredRD &pipeline : sscs.sscs_pipelines) {
+			pipeline.free();
 		}
 		sscs.sscs_shader.version_free(sscs.sscs_shader_version);
 
@@ -2534,19 +2556,22 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 }
 
 /* Screen Space Shadows */
-void SSEffects::sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, uint32_t p_contact_shadow_count) {
-	if (p_sscs_buffers.light_count != p_contact_shadow_count) {
+void SSEffects::sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, uint32_t p_contact_shadow_count, bool p_use_filter) {
+	const bool filtered = p_use_filter && sscs.filter_supported;
+	if (p_sscs_buffers.light_count != p_contact_shadow_count || p_sscs_buffers.filtered != filtered) {
 		p_render_buffers->clear_context(RB_SCOPE_SSCS);
 	}
 
 	p_sscs_buffers.size = p_render_buffers->get_internal_size();
 	p_sscs_buffers.light_count = p_contact_shadow_count;
+	p_sscs_buffers.filtered = filtered;
 
 	uint32_t view_count = p_render_buffers->get_view_count();
 
 	if (p_contact_shadow_count > 0) {
 		RD::TextureFormat tf;
-		tf.format = RD::DATA_FORMAT_R8_UNORM;
+		// The second channel carries filtered contact occlusion during the shadow map fade.
+		tf.format = filtered ? RD::DATA_FORMAT_R8G8_UNORM : RD::DATA_FORMAT_R8_UNORM;
 		tf.width = p_sscs_buffers.size.width;
 		tf.height = p_sscs_buffers.size.height;
 		tf.array_layers = p_contact_shadow_count * view_count;
@@ -2571,7 +2596,15 @@ void SSEffects::screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_
 	RD::get_singleton()->draw_command_begin_label("SSCS Main");
 
 	uint32_t view_count = p_render_buffers->get_view_count();
-	RID sscs_shader = sscs.sscs_shader.version_get_shader(sscs.sscs_shader_version, 0);
+	// All layers use the same format. Hard lights write (visibility, 0) directly.
+	const bool adaptive = p_sscs_buffers.filtered && p_settings.penumbra_slope > 0.0f;
+	const int variant = int(p_settings.quality) + (p_sscs_buffers.filtered ? SCREEN_SPACE_CONTACT_SHADOWS_MAX : 0);
+	RID sscs_shader = sscs.sscs_shader.version_get_shader(sscs.sscs_shader_version, variant);
+	RID trace_texture;
+	if (adaptive) {
+		// Views and lights are processed consecutively, so they share a single visibility/radius texture.
+		trace_texture = p_render_buffers->create_texture(RB_SCOPE_SSCS, RB_SSCS_TEMP, RD::DATA_FORMAT_R8G8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT, RD::TEXTURE_SAMPLES_1, p_sscs_buffers.size, 1);
+	}
 
 	Projection correction;
 	correction.set_depth_correction(true);
@@ -2581,11 +2614,13 @@ void SSEffects::screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_
 		Projection projection = correction * p_projections[v];
 		Vector4 projected_light = projection.xform(Vector4(p_light_direction.x, p_light_direction.y, p_light_direction.z, 0));
 
+		float penumbra_scale = p_settings.penumbra_slope * Math::abs(projection.columns[1][1]) * p_sscs_buffers.size.height * 0.5f;
 		const int wave_size = 64;
 		Vector4 light;
 		Vector2i bound_start;
 		Vector2i bound_end;
 		if (Math::abs(projected_light.w) > 1e-6) {
+			penumbra_scale /= Math::abs(projected_light.w);
 			// Need precise XY pixel coordinates of the light
 			light = Vector4(
 					(projected_light.x / projected_light.w * 0.5f + 0.5f) * p_sscs_buffers.size.width,
@@ -2605,7 +2640,12 @@ void SSEffects::screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_
 					projected_light.y * p_sscs_buffers.size.height * 0.5,
 					projected_light.z,
 					0);
-			light = light / MAX(Math::abs(light.x), Math::abs(light.y));
+			const real_t major_axis = MAX(Math::abs(light.x), Math::abs(light.y));
+			if (major_axis <= 1e-6) {
+				continue;
+			}
+			light /= major_axis;
+			penumbra_scale /= major_axis;
 
 			bound_start = Vector2i(
 					light.x > 0 && light.x < Math::abs(light.y) ? -1 : 0,
@@ -2616,9 +2656,13 @@ void SSEffects::screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_
 		}
 
 		Size2i bound_size = bound_end - bound_start;
+		if (adaptive) {
+			// The trace skips sky pixels. Never carry their contents over from the previous view.
+			RD::get_singleton()->texture_clear(trace_texture, Color(1, 0, 0, 0), 0, 1, 0, 1);
+		}
 
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, sscs.sscs_pipelines[p_settings.quality].get_rid());
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, sscs.sscs_pipelines[variant].get_rid());
 
 		ScreenSpaceContactShadowsPushConstant push_constant;
 		push_constant.screen_size[0] = p_sscs_buffers.size.width;
@@ -2626,6 +2670,7 @@ void SSEffects::screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_
 		push_constant.surface_thickness = p_settings.surface_thickness;
 		push_constant.blur = p_blur;
 		push_constant.taa_frame_count = p_taa_frame_count;
+		push_constant.penumbra_scale = penumbra_scale;
 		push_constant.light_coordinates[0] = light.x;
 		push_constant.light_coordinates[1] = light.y;
 		push_constant.light_coordinates[2] = light.z;
@@ -2638,13 +2683,34 @@ void SSEffects::screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_
 		RID sscs_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSCS, RB_SSCS, layer, 0);
 
 		RD::Uniform u_depth_buffer(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ sscs.border_sampler, depth_buffer });
-		RD::Uniform u_sscs(RD::UNIFORM_TYPE_IMAGE, 1, sscs_texture);
+		RD::Uniform u_sscs(RD::UNIFORM_TYPE_IMAGE, 1, adaptive ? trace_texture : sscs_texture);
 
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(sscs_shader, 0, u_depth_buffer, u_sscs), 0);
 
 		RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
 		RD::get_singleton()->compute_list_dispatch(compute_list, wave_size, bound_size.x, bound_size.y);
 		RD::get_singleton()->compute_list_end();
+
+		if (adaptive) {
+			ScreenSpaceContactShadowsFilterPushConstant filter_params;
+			filter_params.depth_projection[0] = projection.columns[3][2];
+			filter_params.depth_projection[1] = projection.columns[3][3];
+			filter_params.depth_projection[2] = projection.columns[2][2];
+			filter_params.depth_projection[3] = projection.columns[2][3];
+			filter_params.shadow_fade[0] = p_settings.fade_from;
+			filter_params.shadow_fade[1] = p_settings.fade_to;
+
+			const int filter = p_settings.filter - SSCS_FILTER_ADAPTIVE_3X3;
+			RID filter_shader = sscs.filter_shader.version_get_shader(sscs.filter_shader_version, filter);
+			RD::Uniform u_trace(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>{ sscs.border_sampler, trace_texture });
+			RD::Uniform u_output(RD::UNIFORM_TYPE_IMAGE, 2, sscs_texture);
+			compute_list = RD::get_singleton()->compute_list_begin();
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, sscs.filter_pipelines[filter].get_rid());
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(filter_shader, 0, u_depth_buffer, u_trace, u_output), 0);
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &filter_params, sizeof(filter_params));
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_sscs_buffers.size.width, p_sscs_buffers.size.height, 1);
+			RD::get_singleton()->compute_list_end();
+		}
 	}
 
 	RD::get_singleton()->draw_command_end_label();

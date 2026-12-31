@@ -2,7 +2,7 @@ name: GI6 Termux Bionic ARM64
 on:
   push:
     branches: [port/gi6-termux-bionic]
-    paths: [.github/workflows/termux_bionic.yml]
+    paths: [.github/workflows/termux_bionic.yml, drivers/vulkan/**, servers/rendering/**]
   workflow_dispatch:
 
 permissions:

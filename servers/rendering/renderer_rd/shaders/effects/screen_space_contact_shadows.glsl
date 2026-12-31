@@ -7,7 +7,11 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D depth_buffer;
+#ifdef ADAPTIVE
+layout(rg8, set = 0, binding = 1) uniform restrict writeonly image2D output_shadow;
+#else
 layout(r8, set = 0, binding = 1) uniform restrict writeonly image2D output_shadow;
+#endif
 
 layout(push_constant, std430) uniform Params {
 	ivec2 screen_size;
@@ -16,6 +20,7 @@ layout(push_constant, std430) uniform Params {
 	float surface_thickness;
 	float blur;
 	float taa_frame_count;
+	float penumbra_scale;
 }
 params;
 
@@ -212,6 +217,27 @@ void main() {
 		hard_shadow = min(hard_shadow, depth_delta);
 	}
 
+#ifdef ADAPTIVE
+	// Find the first blocking group while accumulating the same four visibility buckets.
+	// Use its midpoint to estimate the penumbra without a second blocker search.
+	const int tail_start = SAMPLE_COUNT - FADE_OUT_SAMPLES;
+	const int block_end = (tail_start / 4) * 4;
+	float nearest = float(SAMPLE_COUNT + 1);
+	for (int i = HARD_SHADOW_SAMPLES; i < block_end; i += 4) {
+		int base = sample_index + i;
+		vec4 depths = vec4(DepthData[base], DepthData[base + 1], DepthData[base + 2], DepthData[base + 3]);
+		vec4 delta = abs(start_depth - depths * depth_scale);
+		shadow_value = min(shadow_value, delta);
+		vec2 pair_min = min(delta.xy, delta.zw);
+		nearest = min(nearest, min(pair_min.x, pair_min.y) < 1.0 ? float(i) + 2.5 : float(SAMPLE_COUNT + 1));
+	}
+	for (int i = block_end; i < SAMPLE_COUNT; i++) {
+		float delta = abs(start_depth - DepthData[sample_index + i] * depth_scale);
+		float fade = max(0.0, float(i + 1 - tail_start)) / float(FADE_OUT_SAMPLES + 1) * 0.75;
+		shadow_value[i & 3] = min(shadow_value[i & 3], delta + fade);
+		nearest = min(nearest, delta + fade < 1.0 ? float(i) + 1.0 : float(SAMPLE_COUNT + 1));
+	}
+#else
 	// Main averaged samples — accumulated into 4 buckets to soften aliasing
 	for (int i = HARD_SHADOW_SAMPLES; i < SAMPLE_COUNT - FADE_OUT_SAMPLES; i++) {
 		float depth_delta = abs(start_depth - DepthData[sample_index + i] * depth_scale);
@@ -224,6 +250,7 @@ void main() {
 		float fade_out = float(i + 1 - (SAMPLE_COUNT - FADE_OUT_SAMPLES)) / float(FADE_OUT_SAMPLES + 1) * 0.75;
 		shadow_value[i & 3] = min(shadow_value[i & 3], depth_delta + fade_out);
 	}
+#endif
 
 	// Increase base shadow contrast
 	shadow_value = clamp(shadow_value * 2.0 - 1, 0.0, 1.0);
@@ -231,5 +258,12 @@ void main() {
 
 	// Average the 4 buckets, then take the harder of hard_shadow and averaged result
 	float shadow = min(hard_shadow, dot(shadow_value, vec4(0.25)));
+#ifdef ADAPTIVE
+	float distance_to_light = converging != 0.0 ? pixel_distance : 1.0;
+	float projected_radius = nearest * params.penumbra_scale / max(distance_to_light + nearest * converging, 1e-6);
+	float radius = (hard_shadow >= 1.0 && shadow < 1.0) ? clamp(projected_radius, 0.0, 3.0) : 0.0;
+	imageStore(output_shadow, write_xy, vec4(shadow, radius / 3.0, 0.0, 0.0));
+#else
 	imageStore(output_shadow, write_xy, vec4(shadow, 0.0, 0.0, 0.0));
+#endif
 }

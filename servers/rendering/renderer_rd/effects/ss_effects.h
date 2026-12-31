@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/pipeline_deferred_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_contact_shadows.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/screen_space_contact_shadows_filter.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_downsample.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/screen_space_reflection_filter.glsl.gen.h"
@@ -89,6 +90,7 @@
 #define RB_MIP_LEVEL SNAME("mip_level")
 
 #define RB_SSCS SNAME("sscs")
+#define RB_SSCS_TEMP SNAME("sscs_temp")
 
 class RenderSceneBuffersRD;
 
@@ -227,15 +229,27 @@ public:
 	/* Screen Space Shadows */
 	struct SSCSRenderBuffers {
 		Size2i size;
+		bool filtered = false;
 		uint32_t light_count = 0;
 	};
 
+	enum SSCSFilter {
+		SSCS_FILTER_ORIGINAL,
+		SSCS_FILTER_ADAPTIVE_3X3,
+		SSCS_FILTER_ADAPTIVE_5X5,
+		SSCS_FILTER_MAX,
+	};
+
 	struct SSCSSettings {
+		SSCSFilter filter = SSCS_FILTER_ORIGINAL;
+		float penumbra_slope = 0.0f;
+		float fade_from = 0.0f;
+		float fade_to = 0.0f;
 		RSE::ScreenSpaceContactShadowsLength quality = RSE::SCREEN_SPACE_CONTACT_SHADOWS_LENGTH_MEDIUM;
 		float surface_thickness = 0.01f;
 	};
 
-	void sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, uint32_t p_contact_shadow_count);
+	void sscs_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, uint32_t p_contact_shadow_count, bool p_use_filter);
 	void screen_space_contact_shadows(Ref<RenderSceneBuffersRD> p_render_buffers, SSCSRenderBuffers &p_sscs_buffers, const SSCSSettings &p_settings, const Projection *p_projections, Vector3 p_light_direction, uint32_t p_light_index, float p_blur, float p_taa_frame_count);
 
 private:
@@ -659,7 +673,11 @@ private:
 	struct ScreenSpaceContactShadows {
 		ScreenSpaceContactShadowsShaderRD sscs_shader;
 		RID sscs_shader_version;
-		PipelineDeferredRD sscs_pipelines[SCREEN_SPACE_CONTACT_SHADOWS_MAX];
+		PipelineDeferredRD sscs_pipelines[SCREEN_SPACE_CONTACT_SHADOWS_MAX * 2];
+		ScreenSpaceContactShadowsFilterShaderRD filter_shader;
+		RID filter_shader_version;
+		PipelineDeferredRD filter_pipelines[SSCS_FILTER_MAX - 1];
+		bool filter_supported = false;
 		RID border_sampler;
 
 	} sscs;
@@ -671,6 +689,12 @@ private:
 		float surface_thickness;
 		float blur;
 		float taa_frame_count;
+		float penumbra_scale;
+	};
+
+	struct ScreenSpaceContactShadowsFilterPushConstant {
+		float depth_projection[4];
+		float shadow_fade[2];
 	};
 	bool _screen_space_depth_pyramid_build_mips(Ref<RenderSceneBuffersRD> p_render_buffers, const StringName &p_context, const Size2i &p_size, uint32_t p_mipmaps, bool p_first_mip_from_scene_depth);
 

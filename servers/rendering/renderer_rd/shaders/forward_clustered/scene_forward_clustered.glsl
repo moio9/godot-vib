@@ -2725,11 +2725,17 @@ vec2 mesh_blend_main_aux_value = vec2(
 #ifdef USE_MULTIVIEW
 						float sscs_layer = float(directional_lights.data[i].sscs_index * 2u + uint(ViewIndex));
 #else
-					float sscs_layer = float(directional_lights.data[i].sscs_index);
+						float sscs_layer = float(directional_lights.data[i].sscs_index);
 #endif // USE_MULTIVIEW
-						float sscs_shadow = textureLod(sampler2DArray(sscs_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, sscs_layer), 0.0).r;
-
-						shadow = min(shadow, sscs_shadow);
+						vec2 contact = textureLod(sampler2DArray(sscs_buffer, SAMPLER_LINEAR_CLAMP), vec3(screen_uv, sscs_layer), 0.0).rg;
+						// Adaptive G replaces the part of the shadow map that faded to white.
+						// R8 returns zero in G, preserving the original visibility test.
+#ifdef USE_LIGHTMAP
+						if (shadowmask_mode != LIGHTMAP_SHADOWMASK_MODE_NONE) {
+							contact.g = 0.0; // A baked shadow mask already supplies the distant shadow.
+						}
+#endif
+						shadow = min(max(shadow - contact.g, 0.0), contact.r);
 					}
 				} // shadows
 
